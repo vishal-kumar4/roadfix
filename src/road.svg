@@ -1,4 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="160" viewBox="0 0 920 160">
+<style>
+#night {display:none}
+@media (prefers-color-scheme: dark) {
+ #night {display:inline}
+ #sun {display:none}
+ #clouds {opacity:.09}
+ #sky stop:first-child {stop-color:#101e43}
+ #sky stop:last-child {stop-color:#4c79b4}
+ #fade stop {stop-color:#182d50}
+ [fill="#b5d6f8"]{fill:#30548c}
+ [fill="#90bcee"]{fill:#254474}
+ [fill="#709fda"]{fill:#1c3763}
+ [fill="#568bce"]{fill:#162d52}
+ [fill="#3d75b6"]{fill:#112c51}
+ [fill="#255d9d"]{fill:#0a203d}
+ [fill="#3e679d"]{fill:#0a152c}
+ [stroke="#e2ecfa"]{stroke:#7294bb}
+ [fill="#83acd9"]{fill:#476991}
+}
+</style>
 <defs>
  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#b9ddff"/><stop offset="1" stop-color="#f7faff"/></linearGradient>
  <linearGradient id="fade"><stop stop-color="#e8f3ff"/><stop offset=".4" stop-color="#e8f3ff" stop-opacity="0"/></linearGradient>
@@ -9,8 +29,13 @@
  <g id="cloud" fill="#fff"><path d="M0 0q3-10 16-9a17 17 0 0 1 30 1q12-2 16 8z"/></g>
 </defs>
 <path fill="url(#sky)" d="M0 0h920v160H0z"/>
-<circle cx="740" cy="55" r="38" fill="#ffe09c"/>
-<g opacity=".86"><use href="#cloud" transform="translate(204 41) scale(1.5 .7)"/><use href="#cloud" transform="translate(390 30) scale(1.25 .8)"/><use href="#cloud" x="647" y="33"/><use href="#cloud" transform="translate(756 51) scale(1.6 .75)"/></g>
+<g id="night" fill="#e1f3ff">
+<path d="M743 13a25 25 0 1 0 24 34 25 25 0 0 1-24-34Z"/>
+<path d="M389 20v6m-3-3h6m152 0v8m-4-4h8m117 27v6m-3-3h6m150-33v8m-4-4h8m-545 9v6m-3-3h6" stroke="#cfebff" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M325 19h.2m32 18h.1m79 1h.1m27-25h.1m40 10h.1m63 9h.1m17-21h.1m23 38h.1m31-28h.1m44-4h.1m12 19h.1m89-22h.1m12 28h.1m72-21h.1m38 11h.1" stroke="#d8e8ff" stroke-width="2.4" stroke-linecap="round"/>
+</g>
+<circle id="sun" cx="740" cy="55" r="38" fill="#ffe09c"/>
+<g id="clouds" opacity=".86"><use href="#cloud" transform="translate(204 41) scale(1.5 .7)"/><use href="#cloud" transform="translate(390 30) scale(1.25 .8)"/><use href="#cloud" x="647" y="33"/><use href="#cloud" transform="translate(756 51) scale(1.6 .75)"/></g>
 <path fill="#b5d6f8" d="M0 97L200 69l42 13 87-49 98 50 98-28 75 25 81-27 51 20 102-46 86 37v96H0z"/>
 <path fill="#90bcee" d="M0 100l191-36 121 34 102-43 147 49 88-23 96 14 106-36 69 14v87H0z"/>
 <path fill="#709fda" d="M0 104q171-35 267 0T509 96Q781 140 920 70v90H0z"/>

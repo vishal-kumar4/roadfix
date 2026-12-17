@@ -16,11 +16,29 @@ const click = (p, name) =>
   p.getByRole("button", { name, exact: true }).first().click();
 const login = async (role) => {
   const p = await browser.newPage({
+    colorScheme: role === "Admin" ? "dark" : "light",
     viewport: { width: role === "Admin" ? 1300 : 390, height: 844 },
   });
   p.on("pageerror", (e) => console.error(e.stack));
   p.setDefaultTimeout(5000);
   await p.goto("http://127.0.0.1:5192", { waitUntil: "domcontentloaded" });
+  if (role === "Driver") {
+    await click(p, "Switch to dark theme");
+    await p.reload();
+    assert.equal(await p.locator("html").getAttribute("data-theme"), "dark");
+    await click(p, "Switch to light theme");
+    await click(p, "Switch to dark theme");
+    await p.waitForTimeout(800);
+    await p.screenshot({ path: "/tmp/roadfix-mobile.png" });
+  }
+  if (role === "Admin") {
+    assert.equal(await p.locator("html").getAttribute("data-theme"), "dark");
+    await p.waitForTimeout(700);
+    await p.screenshot({ path: "/tmp/roadfix-dark.png" });
+    await click(p, "Switch to light theme");
+    await p.screenshot({ path: "/tmp/roadfix-light.png" });
+    await click(p, "Switch to dark theme");
+  }
   await click(p, "Sign in");
   await click(p.locator("dialog"), role);
   await p.locator(".login").getByText("Demo").waitFor();
@@ -36,6 +54,7 @@ try {
     ]);
   const a = await login("Admin");
   const ad = a.locator("dialog");
+  await a.screenshot({ path: "/tmp/roadfix-management.png" });
   await click(ad, "Add shop");
   await ad.getByLabel("Managed by").selectOption({ index: 1 });
   for (const [k, v] of Object.entries({

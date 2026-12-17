@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Sun,
+  Moon,
   Wrench,
   MapPin,
   ChevronDown,
@@ -588,17 +590,39 @@ function App() {
               </button>
             ))}
           </nav>
-          <button
-            className="login"
-            onClick={() => {
-              join(false);
-              chat(null);
-              show(user ? "Account" : "Sign in");
-            }}
-          >
-            <UserRound />
-            {user ? user.name.split(" ")[0] : "Sign in"}
-          </button>
+          <div className="account-actions">
+            <button
+              className="theme-toggle"
+              onClick={() => {
+                const next =
+                  document.documentElement.dataset.theme === "dark"
+                    ? "light"
+                    : "dark";
+                localStorage.setItem("roadfix-theme", next);
+                window.applyTheme();
+              }}
+            >
+              <span className="night-mode" title="Switch to dark theme">
+                <Moon />
+                <span>Switch to dark theme</span>
+              </span>
+              <span className="day-mode" title="Switch to light theme">
+                <Sun />
+                <span>Switch to light theme</span>
+              </span>
+            </button>
+            <button
+              className="login"
+              onClick={() => {
+                join(false);
+                chat(null);
+                show(user ? "Account" : "Sign in");
+              }}
+            >
+              <UserRound />
+              <span>{user ? user.name.split(" ")[0] : "Sign in"}</span>
+            </button>
+          </div>
         </div>
       </header>
       <main className="wrap">
