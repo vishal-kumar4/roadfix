@@ -1,0 +1,13 @@
+node_modules
+.env
+dist
+.data
+*.log
+.DS_Store
+.demo
+.env.*
+!.env.example
+*.pem
+*.key
+*.sql
+*.dump
