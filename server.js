@@ -1,3 +1,5 @@
+import { mailEnabled, sosRoute } from "./sos-route.js";
+import { helpRoutes, stationRoutes } from "./assistance.js";
 import express from "express";
 import cookies from "cookie-parser";
 import bcrypt from "bcryptjs";
@@ -7,7 +9,8 @@ import { seed } from "./seed.js";
 import { services, vehicles } from "./src/data.js";
 
 const production = process.argv.includes("--production");
-const demo = !process.env.DATABASE_URL;
+const local = process.argv.includes("--local");
+const demo = local || !process.env.DATABASE_URL;
 if (production && demo)
   throw Error("Set DATABASE_URL before production startup");
 const db = demo
@@ -36,7 +39,7 @@ for (const ddl of [
   await query("CREATE TABLE IF NOT EXISTS " + ddl);
 
 await query(
-  "alter table users add column if not exists disabled boolean not null default false",
+  "alter table users add column if not exists disabled boolean not null default false, add column if not exists last_login timestamptz",
 );
 await query(
   "create table if not exists bookmarks(uid int references users, shop int references shops, primary key(uid,shop))",
@@ -79,24 +82,51 @@ const app = express(),
   api = express.Router();
 app.disable("x-powered-by");
 if (production && process.env.RENDER === "true") app.set("trust proxy", 1);
-app.get("/healthz", (_req, res) => res.json({ status: "ok" }));
+app.get("/healthz", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    await query("select 1");
+    res.json({ status: "ok" });
+  } catch {
+    res.status(503).json({ status: "unavailable" });
+  }
+});
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const reject = (res, error, status = 400) => res.status(status).json({ error });
-app.use("/api", express.json({ limit: "16kb" }), cookies(), api);
+app.use("/api", express.json({ limit: "64kb" }), cookies(), api);
 api.use(async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   if (req.method !== "GET" && req.get("X-RoadFix") !== "1")
     return reject(res, "Invalid request", 403);
   req.token = digest(req.cookies.session || "");
-  req.user = (
-    await query(
-      "select id,name,email,role from users join sessions on users.id=sessions.uid where token=$1 and expires>now() and not disabled",
-      [req.token],
-    )
-  )[0];
+  req.user = req.cookies.session
+    ? (
+        await query(
+          "select id,name,email,role from users join sessions on users.id=sessions.uid where token=$1 and expires>now() and not disabled",
+          [req.token],
+        )
+      )[0]
+    : undefined;
   next();
 });
-api.get("/me", (req, res) => res.json({ user: req.user || null, demo }));
+stationRoutes(api, reject);
+function canSendSOS(req) {
+  const preview =
+    local &&
+    !production &&
+    req.socket.remoteAddress === "127.0.0.1" &&
+    ["localhost", "127.0.0.1"].includes(req.hostname);
+  return !!req.user || preview;
+}
+sosRoute(api, reject, canSendSOS);
+api.get("/me", (req, res) =>
+  res.json({
+    user: req.user || null,
+    demo,
+    sosMail: mailEnabled && canSendSOS(req),
+    ai: !!process.env.GEMINI_API_KEY,
+  }),
+);
 api.get("/shops", async (req, res) => {
   const u = req.user;
   const rows = await query(
@@ -105,7 +135,7 @@ api.get("/shops", async (req, res) => {
     (select stars from ratings r where r.uid=$1 and r.shop=s.id) as stars,
     (select round(avg(stars),1)::float from ratings r where r.shop=s.id) as score,
     (select count(*)::int from ratings r where r.shop=s.id) as votes,
-    u.disabled as inactive
+    u.disabled as inactive, u.role='owner' and not u.disabled as chatable
     from shops s join users u on u.id=s.owner
     where ((status='approved' and not u.disabled) or owner=$1 or $2) and (not $3 or not (info ? 'demo')) order by s.id`,
     [u?.id || 0, u?.role === "admin", production],
@@ -155,10 +185,10 @@ api.post("/auth", async (req, res) => {
     id = user.id;
   }
   const token = randomBytes(32).toString("hex");
-  await query("insert into sessions values($1,$2,now()+interval '7 days')", [
-    digest(token),
-    id,
-  ]);
+  await query(
+    "with logged as (update users set last_login=now() where id=$2 returning id) insert into sessions select $1,id,now()+interval '7 days' from logged",
+    [digest(token), id],
+  );
   res
     .cookie("session", token, {
       httpOnly: true,
@@ -175,25 +205,70 @@ api.post("/logout", async (req, res) => {
   await query("delete from sessions where token=$1", [req.token]);
   res.clearCookie("session").json({});
 });
-api.get("/users", async ({ user }, res) => {
+api.get("/users", async ({ user, query: params }, res) => {
   if (user.role !== "admin") return reject(res, "Admin access required", 403);
   res.json(
     await query(
-      "select id,name,email,role,disabled from users order by id desc",
+      params.stats === "1"
+        ? `select u.id,u.name,u.email,u.role,u.disabled,u.last_login as "lastLogin",
+          coalesce(s.n,0) as shops, coalesce(b.n,0) as saved,
+          coalesce(r.n,0) as ratings,coalesce(t.n,0) as tickets,coalesce(t.pending,0) as "openTickets"
+       from users u
+       left join (select owner,count(*)::int n from shops group by owner) s on s.owner=u.id
+       left join (select uid,count(*)::int n from bookmarks group by uid) b on b.uid=u.id
+       left join (select uid,count(*)::int n from ratings group by uid) r on r.uid=u.id
+       left join (select reporter,count(*)::int n,count(*) filter(where status!='Resolved')::int pending from tickets group by reporter) t on t.reporter=u.id
+       order by u.id desc`
+        : "select id,name,email,role,disabled from users order by id desc",
     ),
   );
 });
 api.post("/users", async ({ user, body: b }, res) => {
   if (user.role !== "admin") return reject(res, "Admin access required", 403);
   if (b.id) {
+    if (!Number.isInteger(b.id) || b.id === user.id)
+      return reject(res, "You cannot change your own access.", 403);
+    if (b.role !== undefined) {
+      if (
+        !["driver", "owner", "admin"].includes(b.role) ||
+        b.disabled !== undefined
+      )
+        return reject(res, "Choose a valid account role.");
+      // Move listings to call-only management and revoke existing logins in the same statement.
+      const [changed] = await query(
+        `with changed as (
+           update users set role=$1 where id=$2 and not disabled and role<>$1
+             and (select count(*) from shops where owner=$2)=$4
+           returning id
+         ), reassigned as (
+           update shops set owner=$3 where owner in (select id from changed)
+         ), revoked as (
+           delete from sessions where uid in (select id from changed)
+         ) select id from changed`,
+        [
+          b.role,
+          b.id,
+          user.id,
+          Number.isSafeInteger(b.transferShops) ? b.transferShops : 0,
+        ],
+      );
+      if (!changed)
+        return reject(
+          res,
+          "Check the current role and confirm any assigned shops before changing access.",
+          409,
+        );
+      return res.json(changed);
+    }
     if (typeof b.disabled !== "boolean")
       return reject(res, "Invalid account status");
     const rows = await query(
-      "update users set disabled=$1 where id=$2 and role!='admin' returning id",
+      `with changed as (update users set disabled=$1 where id=$2 and role!='admin' returning id),
+        revoked as (delete from sessions where $1 and uid in (select id from changed))
+        select id from changed`,
       [b.disabled, b.id],
     );
     if (!rows.length) return reject(res, "Cannot modify this account", 403);
-    if (b.disabled) await query("delete from sessions where uid=$1", [b.id]);
     return res.json(rows[0]);
   }
   if (
@@ -218,6 +293,8 @@ api.post("/users", async ({ user, body: b }, res) => {
   res.json(row);
 });
 api.post("/bookmark", async ({ user, body: { id, saved } }, res) => {
+  if (user.role === "admin")
+    return reject(res, "Driver or owner required", 403);
   if (saved)
     await query(
       "insert into bookmarks select $1,id from shops where id=$2 and status='approved' on conflict do nothing",
@@ -279,7 +356,6 @@ api.post("/shops", async ({ body: b, user: u }, res) => {
   });
   const owner = admin && b.ownerId ? Number(b.ownerId) : u.id;
   if (
-    !id &&
     owner !== u.id &&
     !(
       await query(
@@ -291,8 +367,8 @@ api.post("/shops", async ({ body: b, user: u }, res) => {
     return reject(res, "Select an active owner");
   const rows = id
     ? await query(
-        "update shops set info=info || $1::jsonb,status=case when $4 then status else 'pending' end where id=$2 and ($4 or (owner=$3 and status not in ('suspended','archived'))) returning id",
-        [info, id, u.id, admin],
+        "update shops set owner=coalesce($5,owner),info=info || $1::jsonb,status=case when $4 then status else 'pending' end where id=$2 and ($4 or (owner=$3 and status not in ('suspended','archived'))) returning id",
+        [info, id, u.id, admin, admin && b.ownerId ? owner : null],
       )
     : await query(
         "insert into shops(info,owner,status) values($1,$2,$3) returning id",
@@ -322,29 +398,7 @@ api.post("/status", async ({ user: u, body: { id, status, open } }, res) => {
   if (!rows?.length) return reject(res, "Access denied", 403);
   res.json(rows[0]);
 });
-api.get("/messages", async ({ user: u }, res) => {
-  res.json(
-    await query(
-      `select m.*,s.info->>'name' as title,d.name as contact from messages m join shops s on s.id=m.shop join users d on d.id=m.driver where driver=$1 or owner=$1 order by m.id`,
-      [u.id],
-    ),
-  );
-});
-api.post(
-  "/messages",
-  async ({ user: u, body: { shop, driver, body } }, res) => {
-    if (typeof body !== "string" || !body.trim() || body.length > 1000)
-      return reject(res, "Enter a message up to 1000 characters");
-    const rows = await query(
-      `insert into messages(shop,driver,sender,body)
- select id,$2,$3,$4 from shops where id=$1 and status='approved' and (not $6 or not (info ? 'demo')) and exists(select 1 from users where users.id=shops.owner and not disabled) and
- (($5='driver' and $2::int=$3::int) or (owner=$3 and exists(select 1 from messages where shop=$1 and driver=$2))) returning id`,
-      [shop, driver, u.id, body.trim(), u.role, production],
-    );
-    if (!rows.length) return reject(res, "Chat unavailable", 403);
-    res.json(rows[0]);
-  },
-);
+await helpRoutes(api, query, reject, production);
 api.use((req, res) => reject(res, "Not found", 404));
 app.use((err, req, res, next) => {
   console.error(err.message);
@@ -352,8 +406,20 @@ app.use((err, req, res, next) => {
 });
 app.use(express.static("dist"));
 app.get("/{*rest}", (req, res) => res.sendFile(resolve("dist/index.html")));
-app.listen(
+const server = app.listen(
   process.env.PORT || 5180,
   production ? process.env.BIND_HOST || "0.0.0.0" : "127.0.0.1",
   () => console.log("RoadFix ready on port", process.env.PORT || 5180),
 );
+
+let stopping = false;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  server.close(async () => {
+    if (demo) await db.close();
+    else await db.end();
+  });
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

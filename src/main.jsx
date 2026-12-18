@@ -1,6 +1,10 @@
+import SupportDesk from "./SupportDesk";
+import UserManagement from "./UserManagement";
+import SOS from "./SOS.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Users,
   Sun,
   Moon,
   Wrench,
@@ -18,7 +22,7 @@ import {
   Navigation,
   LocateFixed,
   X,
-  Send,
+  LifeBuoy,
   Store,
   ArrowUpDown,
   UserRound,
@@ -40,15 +44,20 @@ import Manage from "./Manage";
 import ShopMap from "./Map";
 import { places, vehicles, services } from "./data";
 import "./style.css";
+import Messages, { Tickets } from "./Messages";
 
 async function api(path, data) {
+  const multipart = data instanceof FormData;
   const r = await fetch(
     "/api/" + path,
     data
       ? {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-RoadFix": "1" },
-          body: JSON.stringify(data),
+          headers: {
+            ...(!multipart && { "Content-Type": "application/json" }),
+            "X-RoadFix": "1",
+          },
+          body: multipart ? data : JSON.stringify(data),
         }
       : {},
   );
@@ -152,7 +161,7 @@ function App() {
     markSeen(JSON.parse(localStorage.getItem(seenKey) || "{}"));
   }, [seenKey]);
   useEffect(() => {
-    if (!user || !thread || modal !== "Messages") return;
+    if (!user || !thread || thread.ai || page !== "Messages") return;
     const k = conversationKey(thread);
     const last = messages.findLast((m) => conversationKey(m) === k);
     if (last && last.id > (seen[k] || 0)) {
@@ -160,10 +169,8 @@ function App() {
       markSeen(updated);
       localStorage.setItem(seenKey, JSON.stringify(updated));
     }
-  }, [messages, thread, modal, user, seen]);
-  const dialog = useRef(),
-    end = useRef(),
-    draft = useRef();
+  }, [messages, thread, page, user, seen]);
+  const dialog = useRef();
   const refresh = async () => {
     const [a, b] = await Promise.all([api("me"), api("shops")]);
     setAccount(a);
@@ -221,7 +228,7 @@ function App() {
     return () => clearTimeout(t);
   }, [notice]);
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role === "admin") return;
     let active = true;
     const poll = async () => {
       if (document.hidden) return;
@@ -229,19 +236,16 @@ function App() {
         const data = await api("messages");
         if (active) inbox(data);
       } catch (error) {
-        if (active && modal === "Messages") fail(error.message);
+        if (active && page === "Messages") fail(error.message);
       }
     };
     poll();
-    const interval = setInterval(poll, modal === "Messages" ? 3000 : 15000);
+    const interval = setInterval(poll, page === "Messages" ? 2000 : 15000);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, [modal === "Messages", user?.id]);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [messages.length, thread]);
+  }, [page === "Messages", user?.id]);
   useEffect(() => {
     if (modal) dialog.current.scrollTop = 0;
   }, [modal]);
@@ -312,6 +316,12 @@ function App() {
       { timeout: 10000, enableHighAccuracy: true },
     );
   }
+  function inboxSelection(account) {
+    return account?.role === "driver" &&
+      window.matchMedia("(min-width: 851px)").matches
+      ? { ai: true }
+      : null;
+  }
   function start(s) {
     if (!user) {
       chat(s ? { shop: s.id, title: s.name } : { inbox: true });
@@ -319,8 +329,11 @@ function App() {
       show("Sign in");
       return;
     }
-    chat(s ? { shop: s.id, title: s.name, driver: user.id } : null);
-    show("Messages");
+    chat(
+      s ? { shop: s.id, title: s.name, driver: user.id } : inboxSelection(user),
+    );
+    show("");
+    go("Messages");
   }
   function actions(s, detail) {
     return (
@@ -338,12 +351,14 @@ function App() {
             Call
           </a>
         )}
-        <button
-          onClick={() => start(user?.role === "driver" || !user ? s : null)}
-        >
-          <MessageCircle />
-          {!user || user.role === "driver" ? "Chat" : "Inbox"}
-        </button>
+        {user?.role !== "admin" && s.chatable && (
+          <button
+            onClick={() => start(user?.role === "driver" || !user ? s : null)}
+          >
+            <MessageCircle />
+            {!user || user.role === "driver" ? "Chat" : "Inbox"}
+          </button>
+        )}
       </div>
     );
   }
@@ -384,33 +399,35 @@ function App() {
               </strong>
             </div>
           </div>
-          <button
-            className="plain bookmark"
-            aria-label={marked ? "Unsave shop" : "Save shop"}
-            onClick={() => {
-              const updated = marked
-                ? saved.filter((x) => x !== s.id)
-                : [...saved, s.id];
-              save(updated);
-              if (user)
-                run(async () => {
-                  try {
-                    await api("bookmark", { id: s.id, saved: !marked });
-                    setShops((prev) =>
-                      prev.map((shop) =>
-                        shop.id === s.id ? { ...shop, saved: !marked } : shop,
-                      ),
-                    );
-                  } catch (e) {
-                    save(saved);
-                    throw e;
-                  }
-                });
-              else localStorage.setItem(key, JSON.stringify(updated));
-            }}
-          >
-            <Bookmark fill={marked ? "currentColor" : "none"} />
-          </button>
+          {user?.role !== "admin" && (
+            <button
+              className="plain bookmark"
+              aria-label={marked ? "Unsave shop" : "Save shop"}
+              onClick={() => {
+                const updated = marked
+                  ? saved.filter((x) => x !== s.id)
+                  : [...saved, s.id];
+                save(updated);
+                if (user)
+                  run(async () => {
+                    try {
+                      await api("bookmark", { id: s.id, saved: !marked });
+                      setShops((prev) =>
+                        prev.map((shop) =>
+                          shop.id === s.id ? { ...shop, saved: !marked } : shop,
+                        ),
+                      );
+                    } catch (e) {
+                      save(saved);
+                      throw e;
+                    }
+                  });
+                else localStorage.setItem(key, JSON.stringify(updated));
+              }}
+            >
+              <Bookmark fill={marked ? "currentColor" : "none"} />
+            </button>
+          )}
         </div>
         <p className="address">
           <MapPin />
@@ -433,8 +450,8 @@ function App() {
             </p>
             {s.demo ? (
               <p className="note">
-                Sample shop · Calls are disabled. Chat reaches the sample shop
-                inbox.
+                Sample shop · Calls are disabled. Use fictional details for
+                testing.
               </p>
             ) : (
               <p>
@@ -496,8 +513,15 @@ function App() {
         : null;
   const tabs = [
     ["Explore", Compass],
-    ["Saved", Bookmark],
-    ["Messages", MessageCircle],
+    ...(user?.role === "admin"
+      ? [
+          ["Users", Users],
+          ["Tickets", LifeBuoy],
+        ]
+      : [
+          ["Saved", Bookmark],
+          ["Messages", MessageCircle],
+        ]),
     ...(manage ? [[manage, Store]] : []),
   ];
   const locations = [
@@ -525,21 +549,34 @@ function App() {
       ? "Shop details"
       : modal === "Sign in" && register
         ? "Create account"
-        : modal === "Messages" && thread
-          ? thread.title
+        : modal === "Support"
+          ? "Report an issue"
           : modal;
-  const threads = [
-    ...new Map(messages.map((m) => [m.shop + "-" + m.driver, m])).values(),
-  ].sort((a, b) => b.id - a.id);
   async function auth(data) {
     const { id } = await api("auth", data);
     const current = await refresh();
-    if (thread?.inbox) {
+    if (thread?.support) {
       chat(null);
-      show("Messages");
+      if (current.user.role === "admin") {
+        show("");
+        go("Tickets");
+      } else show("Support");
+      return;
+    }
+    if (current.user.role === "admin") {
+      chat(null);
+      go("Explore");
+      show("Admin");
+      return;
+    }
+    if (thread?.inbox) {
+      chat(inboxSelection(current.user));
+      show("");
+      go("Messages");
     } else if (thread && current.user.role === "driver") {
       chat({ ...thread, driver: id });
-      show("Messages");
+      show("");
+      go("Messages");
     } else
       show(
         current.user.role === "admin"
@@ -591,6 +628,9 @@ function App() {
             ))}
           </nav>
           <div className="account-actions">
+            <button className="sosButton" onClick={() => show("Emergency SOS")}>
+              SOS
+            </button>
             <button
               className="theme-toggle"
               onClick={() => {
@@ -615,7 +655,7 @@ function App() {
               className="login"
               onClick={() => {
                 join(false);
-                chat(null);
+                if (!user) chat(null);
                 show(user ? "Account" : "Sign in");
               }}
             >
@@ -625,144 +665,196 @@ function App() {
           </div>
         </div>
       </header>
-      <main className="wrap">
-        <div className="heading">
-          <div>
-            <h1>
-              {page === "Saved" ? "Saved mechanics" : "Nearby mechanics"}
-              {demo && <small className="demo">Demo</small>}
-            </h1>
-            <button
-              className="location"
-              onClick={() => {
-                setArea("");
-                show("Search location");
-              }}
-            >
-              <MapPin />
-              {center[0]}
-              <ChevronDown size={16} />
-            </button>
-          </div>
-        </div>
-        <div className="toolbar">
-          <label className="search">
-            <Search />
-            <input
-              placeholder="Search mechanics or services"
-              value={term}
-              onChange={(e) => search(e.target.value)}
-            />
-            {term && (
-              <button className="plain" onClick={() => search("")}>
-                <X />
-              </button>
-            )}
-          </label>
-          <Select
-            icon={Car}
-            value={vehicle}
-            set={choose}
-            options={["All vehicles", ...vehicles]}
+      {page === "Tickets" && user?.role === "admin" ? (
+        <SupportDesk api={api} say={say} />
+      ) : page === "Users" && user?.role === "admin" ? (
+        <UserManagement {...{ user, api, refresh, say }} />
+      ) : page === "Messages" && user && user.role !== "admin" ? (
+        <>
+          <Messages
+            {...{
+              user,
+              messages,
+              thread,
+              chat,
+              api,
+              inbox,
+              ai: account.ai,
+              shops: shops.map((s) => ({ ...s, km: distance(center, s) })),
+              areaName: center[0],
+              radius,
+              locate,
+              unread,
+              go,
+            }}
           />
-          <button
-            className="switch"
-            aria-pressed={open}
-            onClick={() => toggle(!open)}
-          >
-            <span />
-            Open now
-          </button>
-          <button onClick={() => show("Filters")}>
-            <SlidersHorizontal />
-            Filters{filters.length > 0 && " (" + filters.length + ")"}
-          </button>
-          <div className="views">
-            {[
-              ["Map", MapIcon],
-              ["List", List],
-            ].map(([v, Icon]) => (
+          {error && !modal && <div className="toast">{error}</div>}
+        </>
+      ) : (
+        <main className="wrap">
+          <div className="heading">
+            <div>
+              <h1>
+                {page === "Saved" ? "Saved mechanics" : "Nearby mechanics"}
+                {demo && <small className="demo">Demo</small>}
+              </h1>
               <button
-                key={v}
-                aria-label={v}
-                className={v === view ? "primary" : ""}
-                onClick={() => setView(v)}
+                className="location"
+                onClick={() => {
+                  setArea("");
+                  show("Search location");
+                }}
               >
-                <Icon />
-                {v}
+                <MapPin />
+                {center[0]}
+                <ChevronDown size={16} />
               </button>
-            ))}
+            </div>
           </div>
-        </div>
-        {error && !modal && <p className="error">{error}</p>}
-        <div className={"layout " + view}>
-          <section className="results">
-            <div className="summary">
-              <b>
-                {results.length}{" "}
-                {results.length === 1 ? "mechanic" : "mechanics"}
-                {page === "Saved" ? " saved" : " within " + radius + " km"}
-              </b>
-              <Select
-                icon={ArrowUpDown}
-                options={["Nearest", "Top rated"]}
-                value={sort}
-                set={order}
+          <div className="toolbar">
+            <label className="search">
+              <Search />
+              <input
+                placeholder="Search mechanics or services"
+                value={term}
+                onChange={(e) => search(e.target.value)}
               />
-            </div>
-            <div className="cards">
-              {!loaded && (
-                <div className="empty">Finding nearby mechanics…</div>
+              {term && (
+                <button className="plain" onClick={() => search("")}>
+                  <X />
+                </button>
               )}
-              {results.map((s) => card(s))}
-              {!!distant.length && (
-                <section className="empty">
-                  <b>Outside your {radius} km search area</b>
-                  {distant.map((s) => (
-                    <button key={s.id} onClick={() => viewShop(s)}>
-                      <MapPin />
-                      {s.name} · {Math.round(s.km)} km
-                    </button>
-                  ))}
-                </section>
-              )}
-              {loaded && !results.length && !distant.length && (
-                <div className="empty">
-                  {page === "Saved" && !saved.length
-                    ? "Tap a bookmark to save a shop on this device."
-                    : "No matches. Try another area or adjust your filters."}
-                  <button
-                    onClick={() => {
-                      reset();
-                      if (
-                        !shops.some(
-                          (s) =>
-                            s.status === "approved" &&
-                            distance(center, s) <= radius,
-                        )
-                      )
-                        change(places[0]);
-                      go("Explore");
-                      setView("Map");
-                    }}
-                  >
-                    Explore mechanics
-                  </button>
-                </div>
-              )}
-            </div>
-          </section>
-          {view === "Map" && (
-            <ShopMap
-              center={center}
-              change={change}
-              shops={results}
-              select={show}
-              hover={hover}
+            </label>
+            <Select
+              icon={Car}
+              value={vehicle}
+              set={choose}
+              options={["All vehicles", ...vehicles]}
             />
-          )}
-        </div>
-      </main>
+            <button
+              className="switch"
+              aria-pressed={open}
+              onClick={() => toggle(!open)}
+            >
+              <span />
+              Open now
+            </button>
+            <button onClick={() => show("Filters")}>
+              <SlidersHorizontal />
+              Filters{filters.length > 0 && " (" + filters.length + ")"}
+            </button>
+            <div className="views">
+              {[
+                ["Map", MapIcon],
+                ["List", List],
+              ].map(([v, Icon]) => (
+                <button
+                  key={v}
+                  aria-label={v}
+                  className={v === view ? "primary" : ""}
+                  onClick={() => setView(v)}
+                >
+                  <Icon />
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+          {error && !modal && <p className="error">{error}</p>}
+          <div className={"layout " + view}>
+            <section className="results">
+              <div className="summary">
+                <b>
+                  {results.length}{" "}
+                  {results.length === 1 ? "mechanic" : "mechanics"}
+                  {page === "Saved" ? " saved" : " within " + radius + " km"}
+                </b>
+                <Select
+                  icon={ArrowUpDown}
+                  options={["Nearest", "Top rated"]}
+                  value={sort}
+                  set={order}
+                />
+              </div>
+              <div className="cards">
+                {!loaded && (
+                  <div className="empty">Finding nearby mechanics…</div>
+                )}
+                {results.map((s) => card(s))}
+                {!!distant.length && (
+                  <section className="empty">
+                    <b>Outside your {radius} km search area</b>
+                    {distant.map((s) => (
+                      <button key={s.id} onClick={() => viewShop(s)}>
+                        <MapPin />
+                        {s.name} · {Math.round(s.km)} km
+                      </button>
+                    ))}
+                  </section>
+                )}
+                {loaded && !results.length && !distant.length && (
+                  <div className="empty">
+                    {page === "Saved" && !saved.length
+                      ? "Tap a bookmark to save a shop on this device."
+                      : "No matches. Try another area or adjust your filters."}
+                    <button
+                      onClick={() => {
+                        reset();
+                        if (
+                          !shops.some(
+                            (s) =>
+                              s.status === "approved" &&
+                              distance(center, s) <= radius,
+                          )
+                        )
+                          change(places[0]);
+                        go("Explore");
+                        setView("Map");
+                      }}
+                    >
+                      Explore mechanics
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+            {view === "Map" && (
+              <ShopMap
+                center={center}
+                change={change}
+                shops={results}
+                select={show}
+                hover={hover}
+              />
+            )}
+          </div>
+        </main>
+      )}
+      {page !== "Tickets" && !modal && (
+        <button
+          className={
+            "supportFloat" + (page === "Messages" && thread ? " inThread" : "")
+          }
+          aria-label={
+            user?.role === "admin" ? "View tickets" : "Report an issue"
+          }
+          title={user?.role === "admin" ? "View tickets" : "Report an issue"}
+          onClick={() => {
+            if (user?.role === "admin") {
+              go("Tickets");
+              window.scrollTo(0, 0);
+            } else if (user) show("Support");
+            else {
+              chat({ support: true });
+              join(false);
+              show("Sign in");
+            }
+          }}
+        >
+          <LifeBuoy />
+          <span>{user?.role === "admin" ? "Tickets" : "Report an issue"}</span>
+        </button>
+      )}
       <dialog
         className={manage && modal === manage ? "management" : ""}
         ref={dialog}
@@ -782,6 +874,9 @@ function App() {
               <X />
             </button>
           </div>
+          {modal === "Emergency SOS" && (
+            <SOS user={user} direct={account.sosMail} api={api} />
+          )}
           {typeof modal === "object" &&
             (selected
               ? card({ ...selected, km: modal.km }, true)
@@ -848,6 +943,9 @@ function App() {
           )}
           {modal === "Sign in" && (
             <>
+              {thread?.support && (
+                <small>Sign in to report an issue and track replies.</small>
+              )}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -916,6 +1014,7 @@ function App() {
                 onClick={() =>
                   run(async () => {
                     await api("logout", {});
+                    sessionStorage.removeItem("roadfix-ai-" + user.id);
                     inbox([]);
                     chat(null);
                     await refresh();
@@ -929,120 +1028,7 @@ function App() {
               </button>
             </>
           )}
-          {modal === "Messages" &&
-            (thread ? (
-              <>
-                <button onClick={() => chat(null)}>All conversations</button>
-                {shops.find((s) => s.id === thread.shop)?.demo && (
-                  <small>
-                    Sample shop · For testing only. Avoid sharing your location
-                    or personal details.
-                  </small>
-                )}
-                <div className="conversation">
-                  {messages
-                    .filter(
-                      (m) =>
-                        m.shop === thread.shop && m.driver === thread.driver,
-                    )
-                    .map((m) => (
-                      <div
-                        className={m.sender === user.id ? "mine" : ""}
-                        key={m.id}
-                      >
-                        {/^My location: https:\/\/www\.google\.com\/maps\?q=-?[\d.]+,-?[\d.]+$/.test(
-                          m.body,
-                        ) ? (
-                          <a
-                            href={m.body.slice(13)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="directions"
-                          >
-                            <MapPin />
-                            View location
-                          </a>
-                        ) : (
-                          m.body
-                        )}
-                        <time>
-                          {new Date(m.created).toLocaleString([], {
-                            month: "short",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </time>
-                      </div>
-                    ))}
-                  <div ref={end} />
-                </div>
-                {!shops.find((s) => s.id === thread.shop)?.demo && (
-                  <button
-                    onClick={() => {
-                      const field = draft.current;
-                      locate((c) => {
-                        if (field.isConnected) {
-                          field.value =
-                            "My location: https://www.google.com/maps?q=" +
-                            c.latitude +
-                            "," +
-                            c.longitude;
-                          field.focus();
-                        }
-                      });
-                    }}
-                  >
-                    <MapPin />
-                    Insert my location
-                  </button>
-                )}
-                <form
-                  key={thread.shop + "-" + thread.driver}
-                  className="compose"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const input = e.target.elements.body;
-                    run(async () => {
-                      await api("messages", {
-                        shop: thread.shop,
-                        driver: thread.driver,
-                        body: input.value,
-                      });
-                      input.value = "";
-                      inbox(await api("messages"));
-                    });
-                  }}
-                >
-                  <input
-                    ref={draft}
-                    name="body"
-                    placeholder="Type a message"
-                    required
-                    maxLength={1000}
-                  />
-                  <button aria-label="Send" className="primary">
-                    <Send />
-                  </button>
-                </form>
-              </>
-            ) : threads.length ? (
-              threads.map((m) => (
-                <button
-                  className="threadRow"
-                  key={m.id}
-                  onClick={() => chat(m)}
-                >
-                  <span className="thread">
-                    {unread(m) && <span className="unread" />}
-                    {m.title} · {m.contact}
-                    <small>{m.body}</small>
-                  </span>
-                </button>
-              ))
-            ) : (
-              <p>No conversations yet.</p>
-            ))}
+          {user && modal === "Support" && <Tickets user={user} api={api} />}
           {modal === manage && manage && (
             <Manage
               {...{
@@ -1054,13 +1040,17 @@ function App() {
                 locate,
                 center,
                 viewShop,
+                openUsers: () => {
+                  show("");
+                  go("Users");
+                },
                 Choices,
                 say,
               }}
             />
           )}
           {error && <div className="error feedback">{error}</div>}
-          {notice && <small className="feedback">{notice}</small>}
+          {notice && modal && <small className="feedback">{notice}</small>}
         </div>
       </dialog>
       {notice && !modal && <div className="toast">{notice}</div>}
